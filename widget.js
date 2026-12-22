@@ -1,20 +1,25 @@
 const URL = "https://raw.githubusercontent.com/ivndalov/svitlo-widget/main/data/schedule.json";
 const CACHE_NAME = "svitlo_13_1_cache.json";
 
+// Палітра під темний монохромний стиль екрана
 const C = {
-  bgTop: new Color("#0B0F17"),
-  bgBot: new Color("#151C2C"),
-  cardOn: new Color("#10B981", 0.16),
-  cardOff: new Color("#EF4444", 0.18),
-  on: new Color("#10B981"),
-  off: new Color("#EF4444"),
-  amber: new Color("#FBBF24"),
-  blue: new Color("#60A5FA"),
-  text: new Color("#F3F4F6"),
-  muted: new Color("#9CA3AF"),
-  dim: new Color("#6B7280"),
-  track: new Color("#263042"),
-  now: new Color("#FFFFFF"),
+  bgTop: new Color("#161515"),
+  bgBot: new Color("#111010"),
+  pillBg: new Color("#262323"),
+  border: new Color("#FFFFFF", 0.06),
+
+  // Шкала: світла смуга = є світло, темна = немає
+  on: new Color("#DDD4D1"),
+  off: new Color("#2B2828"),
+  tick: new Color("#121111", 0.55),
+
+  // Тексти
+  text: new Color("#EFE8E6"),
+  sub: new Color("#C8BDBD"),
+  muted: new Color("#8E8787"),
+  dim: new Color("#666161"),
+  marker: new Color("#FFFFFF"),
+  markerHalo: new Color("#121111"),
 };
 
 const fm = FileManager.local();
@@ -111,10 +116,11 @@ function formatHours(ms) {
 }
 
 function drawTimeline(segments, now) {
-  const W = 316;
-  const H = 44;
-  const padX = 2;
-  const barY = 10;
+  const W = 328;
+  const H = 48;
+  // Запас по боках, щоб крапка індикатора та підписи 00:00 не виходили за межі
+  const padX = 6;
+  const barY = 12;
   const barH = 14;
   const barW = W - padX * 2;
 
@@ -126,14 +132,14 @@ function drawTimeline(segments, now) {
   ctx.opaque = false;
   ctx.respectScreenScale = true;
 
-  // Базова шкала (світло є)
-  ctx.setFillColor(C.on);
+  // Базова шкала (світло є — світлий монохром)
   const bgPath = new Path();
   bgPath.addRoundedRect(new Rect(padX, barY, barW, barH), 5, 5);
+  ctx.setFillColor(C.on);
   ctx.addPath(bgPath);
   ctx.fillPath();
 
-  // Сегменти відключень
+  // Сегменти відключень (темні блоки)
   ctx.setFillColor(C.off);
   for (const seg of segments) {
     const x1 = padX + ((seg.start - dayStart) / totalMs) * barW;
@@ -146,24 +152,37 @@ function drawTimeline(segments, now) {
   }
 
   // Тонкі розділювачі кожні 3 години
-  ctx.setFillColor(new Color("#0B0F17", 0.35));
+  ctx.setFillColor(C.tick);
   for (let h = 3; h < 24; h += 3) {
     const tx = padX + (h / 24) * barW;
     ctx.fillRect(new Rect(tx - 0.5, barY, 1, barH));
   }
 
-  // Вертикальна лінія поточного часу
+  // Індикатор поточного часу (зафіксований усередині меж bar)
   const nowRatio = Math.min(1, Math.max(0, (now - dayStart) / totalMs));
-  const nowX = padX + nowRatio * barW;
+  const rawNowX = padX + nowRatio * barW;
+  const nowX = Math.min(W - padX - 4, Math.max(padX + 4, rawNowX));
 
-  ctx.setFillColor(C.now);
+  // Легка темна обводка, щоб біла мітка читалася на будь-якому фоні
+  ctx.setFillColor(C.markerHalo);
+  const haloLine = new Path();
+  haloLine.addRoundedRect(new Rect(nowX - 2.2, barY - 4, 4.4, barH + 8), 2, 2);
+  ctx.addPath(haloLine);
+  ctx.fillPath();
+
+  const haloDot = new Path();
+  haloDot.addEllipse(new Rect(nowX - 4.5, barY - 7.5, 9, 9));
+  ctx.addPath(haloDot);
+  ctx.fillPath();
+
+  ctx.setFillColor(C.marker);
   const line = new Path();
-  line.addRoundedRect(new Rect(nowX - 1.25, barY - 4, 2.5, barH + 8), 1.5, 1.5);
+  line.addRoundedRect(new Rect(nowX - 1.2, barY - 3, 2.4, barH + 6), 1.2, 1.2);
   ctx.addPath(line);
   ctx.fillPath();
 
   const dot = new Path();
-  dot.addEllipse(new Rect(nowX - 3.5, barY - 6, 7, 7));
+  dot.addEllipse(new Rect(nowX - 3.2, barY - 6.2, 6.4, 6.4));
   ctx.addPath(dot);
   ctx.fillPath();
 
@@ -191,7 +210,7 @@ function drawTimeline(segments, now) {
     } else {
       ctx.setTextAlignedCenter();
     }
-    ctx.drawTextInRect(l.t, new Rect(lx, barY + barH + 6, lw, 14));
+    ctx.drawTextInRect(l.t, new Rect(lx, barY + barH + 8, lw, 14));
   }
 
   return ctx.getImage();
@@ -211,7 +230,7 @@ const grad = new LinearGradient();
 grad.colors = [C.bgTop, C.bgBot];
 grad.locations = [0, 1];
 w.backgroundGradient = grad;
-w.setPadding(12, 14, 11, 14);
+w.setPadding(14, 16, 13, 16);
 
 // === 1. ВЕРХНІЙ РЯДОК: статус-бейдж + черга ===
 const top = w.addStack();
@@ -221,25 +240,25 @@ top.centerAlignContent();
 const pill = top.addStack();
 pill.layoutHorizontally();
 pill.centerAlignContent();
-pill.backgroundColor = status.isOn ? C.cardOn : C.cardOff;
+pill.backgroundColor = C.pillBg;
 pill.cornerRadius = 8;
 pill.setPadding(3, 8, 3, 8);
 
-const dotTxt = pill.addText("● ");
-dotTxt.font = Font.systemFont(9);
-dotTxt.textColor = status.isOn ? C.on : C.off;
+const dotTxt = pill.addText(status.isOn ? "● " : "○ ");
+dotTxt.font = Font.systemFont(9.5);
+dotTxt.textColor = status.isOn ? C.text : C.muted;
 
 const badgeTxt = pill.addText(status.badge);
-badgeTxt.font = Font.boldSystemFont(11);
-badgeTxt.textColor = status.isOn ? C.on : C.off;
+badgeTxt.font = Font.boldSystemFont(10.5);
+badgeTxt.textColor = status.isOn ? C.text : C.sub;
 
 top.addSpacer();
 
 const groupTxt = top.addText(`Черга ${data.group || "13.1"}${offline ? " • офлайн" : ""}`);
 groupTxt.font = Font.mediumSystemFont(11);
-groupTxt.textColor = offline ? C.amber : C.muted;
+groupTxt.textColor = C.muted;
 
-w.addSpacer(8);
+w.addSpacer(9);
 
 // === 2. ОСНОВНИЙ БЛОК: наступна подія + живий таймер ===
 const mid = w.addStack();
@@ -252,22 +271,23 @@ nextLbl.textColor = C.text;
 nextLbl.lineLimit = 1;
 nextLbl.minimumScaleFactor = 0.8;
 
-mid.addSpacer();
+mid.addSpacer(8);
 
 if (status.nextChange) {
   const timer = mid.addDate(status.nextChange);
   timer.applyTimerStyle();
-  timer.font = Font.boldMonospacedSystemFont(15);
-  timer.textColor = status.isOn ? C.amber : C.blue;
+  timer.font = Font.boldMonospacedSystemFont(15.5);
+  timer.textColor = C.sub;
+  timer.rightAlignText();
 }
 
-w.addSpacer(8);
+w.addSpacer(7);
 
 // === 3. ШКАЛА 00:00 → 00:00 ===
 const timelineImg = w.addImage(drawTimeline(todaySegs, now));
 timelineImg.resizable = true;
 
-w.addSpacer(4);
+w.addSpacer(5);
 
 // === 4. НИЗ: інтервали або години + час оновлення ===
 const bottom = w.addStack();
@@ -276,7 +296,7 @@ bottom.centerAlignContent();
 
 let summary;
 if (todaySegs.length === 0) {
-  summary = `Зі світлом: 24 год`;
+  summary = "Зі світлом: 24 год";
 } else if (todaySegs.length <= 2) {
   const slotsStr = todaySegs.map(s => `${fmtHM(s.start)}–${fmtHM(s.end)}`).join(", ");
   summary = `Без світла: ${slotsStr}`;
@@ -290,11 +310,12 @@ sumTxt.textColor = C.muted;
 sumTxt.lineLimit = 1;
 sumTxt.minimumScaleFactor = 0.75;
 
-bottom.addSpacer();
+bottom.addSpacer(8);
 
 const updTxt = bottom.addText(`Оновл. ${fmtUpdated(data.updated_at)}`);
 updTxt.font = Font.regularMonospacedSystemFont(9.5);
 updTxt.textColor = C.dim;
+updTxt.lineLimit = 1;
 
 if (config.runsInWidget) {
   Script.setWidget(w);
