@@ -45,7 +45,6 @@ function fmtUpdated(raw) {
   if (!raw) return "—";
   const d = new Date(raw);
   if (!isNaN(d.getTime())) return fmtHM(d);
-  // якщо формат виду "21.12.2026 20:35"
   const m = String(raw).match(/(\d{1,2}:\d{2})/);
   return m ? m[1] : String(raw).slice(0, 16);
 }
@@ -294,7 +293,7 @@ sumTxt.minimumScaleFactor = 0.75;
 bottom.addSpacer();
 
 const updTxt = bottom.addText(`Оновл. ${fmtUpdated(data.updated_at)}`);
-updTxt.font = Font.monospacedSystemFont(9.5);
+updTxt.font = Font.regularMonospacedSystemFont(9.5);
 updTxt.textColor = C.dim;
 
 if (config.runsInWidget) {
