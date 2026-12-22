@@ -2,19 +2,17 @@ const URL = "https://raw.githubusercontent.com/ivndalov/svitlo-widget/main/data/
 const CACHE_NAME = "svitlo_13_1_cache.json";
 
 const C = {
-  bgTop: new Color("#161515"),
-  bgBot: new Color("#111010"),
-  pillBg: new Color("#262323"),
-  trackBorder: new Color("#3A3535"),
+  bgTop: new Color("#171616"),
+  bgBot: new Color("#121111"),
 
-  // Шкала: світлий блок = є світло, темний = немає
-  on: new Color("#EFE8E6"),
-  off: new Color("#242222"),
-  tick: new Color("#111010", 0.55),
+  // Шкала: світлий блок = світло є, темний = немає
+  on: new Color("#EAE2E0"),
+  off: new Color("#272525"),
+  tick: new Color("#121111", 0.65),
 
   // Тексти
   text: new Color("#F5EFED"),
-  sub: new Color("#C8BDBD"),
+  sub: new Color("#D4C9C7"),
   muted: new Color("#918A8A"),
   dim: new Color("#6B6666"),
   marker: new Color("#FFFFFF"),
@@ -114,13 +112,12 @@ function formatHours(ms) {
   return Number.isInteger(rounded) ? `${rounded}` : `${rounded}`.replace(".", ",");
 }
 
-// Малюємо ТІЛЬКИ саму шкалу без тексту (вища чіткість)
 function drawTimelineBar(segments, now) {
   const W = 640;
   const H = 56;
   const padX = 2;
   const barY = 18;
-  const barH = 28;
+  const barH = 26;
   const barW = W - padX * 2;
   const radius = 8;
 
@@ -132,14 +129,14 @@ function drawTimelineBar(segments, now) {
   ctx.opaque = false;
   ctx.respectScreenScale = false;
 
-  // 1. Фон усієї шкали (світло є)
+  // Базова смуга (світло є)
   const bgPath = new Path();
   bgPath.addRoundedRect(new Rect(padX, barY, barW, barH), radius, radius);
   ctx.setFillColor(C.on);
   ctx.addPath(bgPath);
   ctx.fillPath();
 
-  // 2. Сегменти відключень (темні)
+  // Сегменти відключень (темні)
   ctx.setFillColor(C.off);
   for (const seg of segments) {
     const x1 = padX + ((seg.start - dayStart) / totalMs) * barW;
@@ -151,22 +148,14 @@ function drawTimelineBar(segments, now) {
     ctx.fillPath();
   }
 
-  // 3. Чітка тонка рамка навколо шкали
-  const borderPath = new Path();
-  borderPath.addRoundedRect(new Rect(padX, barY, barW, barH), radius, radius);
-  ctx.setStrokeColor(C.trackBorder);
-  ctx.setLineWidth(2);
-  ctx.addPath(borderPath);
-  ctx.strokePath();
-
-  // 4. Розділювачі кожні 3 години
+  // Тонкі ділення кожні 3 години
   ctx.setFillColor(C.tick);
   for (let h = 3; h < 24; h += 3) {
     const tx = padX + (h / 24) * barW;
-    ctx.fillRect(new Rect(tx - 1, barY + 2, 2, barH - 4));
+    ctx.fillRect(new Rect(tx - 1, barY, 2, barH));
   }
 
-  // 5. Вертикальний індикатор поточного часу
+  // Індикатор поточного часу
   const nowRatio = Math.min(1, Math.max(0, (now - dayStart) / totalMs));
   const nowX = Math.min(W - padX - 8, Math.max(padX + 8, padX + nowRatio * barW));
 
@@ -177,7 +166,7 @@ function drawTimelineBar(segments, now) {
   ctx.fillPath();
 
   const haloDot = new Path();
-  haloDot.addEllipse(new Rect(nowX - 9, barY - 14, 18, 18));
+  haloDot.addEllipse(new Rect(nowX - 9, barY - 13, 18, 18));
   ctx.addPath(haloDot);
   ctx.fillPath();
 
@@ -188,7 +177,7 @@ function drawTimelineBar(segments, now) {
   ctx.fillPath();
 
   const dot = new Path();
-  dot.addEllipse(new Rect(nowX - 6, barY - 11, 12, 12));
+  dot.addEllipse(new Rect(nowX - 6, barY - 10, 12, 12));
   ctx.addPath(dot);
   ctx.fillPath();
 
@@ -209,43 +198,32 @@ const grad = new LinearGradient();
 grad.colors = [C.bgTop, C.bgBot];
 grad.locations = [0, 1];
 w.backgroundGradient = grad;
-w.setPadding(14, 16, 14, 16);
+w.setPadding(16, 16, 15, 16);
 
-// === 1. ВЕРХНІЙ РЯДОК: статус-бейдж + черга ===
+// === 1. ВЕРХНІЙ РЯДОК: чистий статус без фону (не ламається в Tinted iOS) ===
 const top = w.addStack();
 top.layoutHorizontally();
 top.centerAlignContent();
 
-const pill = top.addStack();
-pill.layoutHorizontally();
-pill.centerAlignContent();
-pill.backgroundColor = C.pillBg;
-pill.cornerRadius = 8;
-pill.setPadding(3, 8, 3, 8);
-
-const dotTxt = pill.addText(status.isOn ? "● " : "○ ");
-dotTxt.font = Font.systemFont(9.5);
-dotTxt.textColor = status.isOn ? C.text : C.muted;
-
-const badgeTxt = pill.addText(status.badge);
-badgeTxt.font = Font.boldSystemFont(10.5);
-badgeTxt.textColor = status.isOn ? C.text : C.sub;
+const statusTxt = top.addText(`${status.isOn ? "●" : "○"} ${status.badge}`);
+statusTxt.font = Font.semiboldSystemFont(10.5);
+statusTxt.textColor = status.isOn ? C.text : C.muted;
 
 top.addSpacer();
 
 const groupTxt = top.addText(`Черга ${data.group || "13.1"}${offline ? " • офлайн" : ""}`);
-groupTxt.font = Font.mediumSystemFont(11);
-groupTxt.textColor = C.muted;
+groupTxt.font = Font.mediumSystemFont(10.5);
+groupTxt.textColor = C.dim;
 
-w.addSpacer(10);
+w.addSpacer(8);
 
-// === 2. ОСНОВНИЙ РЯДОК: текст зліва, таймер строго справа ===
+// === 2. ОСНОВНИЙ РЯДОК: подія зліва, живий таймер справа ===
 const mid = w.addStack();
 mid.layoutHorizontally();
 mid.centerAlignContent();
 
 const nextLbl = mid.addText(status.nextText);
-nextLbl.font = Font.semiboldSystemFont(16);
+nextLbl.font = Font.semiboldSystemFont(17);
 nextLbl.textColor = C.text;
 nextLbl.lineLimit = 1;
 nextLbl.minimumScaleFactor = 0.8;
@@ -255,12 +233,12 @@ mid.addSpacer();
 if (status.nextChange) {
   const timer = mid.addDate(status.nextChange);
   timer.applyTimerStyle();
-  timer.font = Font.boldMonospacedSystemFont(15.5);
+  timer.font = Font.boldMonospacedSystemFont(16);
   timer.textColor = C.sub;
   timer.rightAlignText();
 }
 
-w.addSpacer(6);
+w.addSpacer(8);
 
 // === 3. ШКАЛА + ЧІТКІ НАТИВНІ ПІДПИСИ 00:00 → 00:00 ===
 const barImg = w.addImage(drawTimelineBar(todaySegs, now));
@@ -278,9 +256,9 @@ for (let i = 0; i < marks.length; i++) {
   if (i < marks.length - 1) labelsRow.addSpacer();
 }
 
-w.addSpacer(8);
+w.addSpacer(9);
 
-// === 4. НИЖНІЙ РЯДОК: інтервали зліва, оновлення строго справа ===
+// === 4. НИЗ: інтервали зліва, оновлення справа ===
 const bottom = w.addStack();
 bottom.layoutHorizontally();
 bottom.centerAlignContent();
