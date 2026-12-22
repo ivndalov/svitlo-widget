@@ -149,11 +149,11 @@ function drawTimelineBar(segments, now) {
   }
 
   // Тонкі ділення кожні 3 години
-  ctx.setFillColor(C.tick);
-  for (let h = 3; h < 24; h += 3) {
-    const tx = padX + (h / 24) * barW;
-    ctx.fillRect(new Rect(tx - 1, barY, 2, barH));
-  }
+  //ctx.setFillColor(C.tick);
+  //for (let h = 3; h < 24; h += 3) {
+  //  const tx = padX + (h / 24) * barW;
+  //  ctx.fillRect(new Rect(tx - 1, barY, 2, barH));
+  //}
 
   // Індикатор поточного часу
   const nowRatio = Math.min(1, Math.max(0, (now - dayStart) / totalMs));
