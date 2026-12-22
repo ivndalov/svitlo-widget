@@ -1,23 +1,22 @@
 const URL = "https://raw.githubusercontent.com/ivndalov/svitlo-widget/main/data/schedule.json";
 const CACHE_NAME = "svitlo_13_1_cache.json";
 
-// Палітра під темний монохромний стиль екрана
 const C = {
   bgTop: new Color("#161515"),
   bgBot: new Color("#111010"),
   pillBg: new Color("#262323"),
-  border: new Color("#FFFFFF", 0.06),
+  trackBorder: new Color("#3A3535"),
 
-  // Шкала: світла смуга = є світло, темна = немає
-  on: new Color("#DDD4D1"),
-  off: new Color("#2B2828"),
-  tick: new Color("#121111", 0.55),
+  // Шкала: світлий блок = є світло, темний = немає
+  on: new Color("#EFE8E6"),
+  off: new Color("#242222"),
+  tick: new Color("#111010", 0.55),
 
   // Тексти
-  text: new Color("#EFE8E6"),
+  text: new Color("#F5EFED"),
   sub: new Color("#C8BDBD"),
-  muted: new Color("#8E8787"),
-  dim: new Color("#666161"),
+  muted: new Color("#918A8A"),
+  dim: new Color("#6B6666"),
   marker: new Color("#FFFFFF"),
   markerHalo: new Color("#121111"),
 };
@@ -115,14 +114,15 @@ function formatHours(ms) {
   return Number.isInteger(rounded) ? `${rounded}` : `${rounded}`.replace(".", ",");
 }
 
-function drawTimeline(segments, now) {
-  const W = 328;
-  const H = 48;
-  // Запас по боках, щоб крапка індикатора та підписи 00:00 не виходили за межі
-  const padX = 6;
-  const barY = 12;
-  const barH = 14;
+// Малюємо ТІЛЬКИ саму шкалу без тексту (вища чіткість)
+function drawTimelineBar(segments, now) {
+  const W = 640;
+  const H = 56;
+  const padX = 2;
+  const barY = 18;
+  const barH = 28;
   const barW = W - padX * 2;
+  const radius = 8;
 
   const { start: dayStart, end: dayEnd } = getDayBounds(now);
   const totalMs = dayEnd.getTime() - dayStart.getTime();
@@ -130,88 +130,67 @@ function drawTimeline(segments, now) {
   const ctx = new DrawContext();
   ctx.size = new Size(W, H);
   ctx.opaque = false;
-  ctx.respectScreenScale = true;
+  ctx.respectScreenScale = false;
 
-  // Базова шкала (світло є — світлий монохром)
+  // 1. Фон усієї шкали (світло є)
   const bgPath = new Path();
-  bgPath.addRoundedRect(new Rect(padX, barY, barW, barH), 5, 5);
+  bgPath.addRoundedRect(new Rect(padX, barY, barW, barH), radius, radius);
   ctx.setFillColor(C.on);
   ctx.addPath(bgPath);
   ctx.fillPath();
 
-  // Сегменти відключень (темні блоки)
+  // 2. Сегменти відключень (темні)
   ctx.setFillColor(C.off);
   for (const seg of segments) {
     const x1 = padX + ((seg.start - dayStart) / totalMs) * barW;
     const x2 = padX + ((seg.end - dayStart) / totalMs) * barW;
-    const segW = Math.max(2, x2 - x1);
+    const segW = Math.max(4, x2 - x1);
     const p = new Path();
     p.addRoundedRect(new Rect(x1, barY, segW, barH), 2, 2);
     ctx.addPath(p);
     ctx.fillPath();
   }
 
-  // Тонкі розділювачі кожні 3 години
+  // 3. Чітка тонка рамка навколо шкали
+  const borderPath = new Path();
+  borderPath.addRoundedRect(new Rect(padX, barY, barW, barH), radius, radius);
+  ctx.setStrokeColor(C.trackBorder);
+  ctx.setLineWidth(2);
+  ctx.addPath(borderPath);
+  ctx.strokePath();
+
+  // 4. Розділювачі кожні 3 години
   ctx.setFillColor(C.tick);
   for (let h = 3; h < 24; h += 3) {
     const tx = padX + (h / 24) * barW;
-    ctx.fillRect(new Rect(tx - 0.5, barY, 1, barH));
+    ctx.fillRect(new Rect(tx - 1, barY + 2, 2, barH - 4));
   }
 
-  // Індикатор поточного часу (зафіксований усередині меж bar)
+  // 5. Вертикальний індикатор поточного часу
   const nowRatio = Math.min(1, Math.max(0, (now - dayStart) / totalMs));
-  const rawNowX = padX + nowRatio * barW;
-  const nowX = Math.min(W - padX - 4, Math.max(padX + 4, rawNowX));
+  const nowX = Math.min(W - padX - 8, Math.max(padX + 8, padX + nowRatio * barW));
 
-  // Легка темна обводка, щоб біла мітка читалася на будь-якому фоні
   ctx.setFillColor(C.markerHalo);
   const haloLine = new Path();
-  haloLine.addRoundedRect(new Rect(nowX - 2.2, barY - 4, 4.4, barH + 8), 2, 2);
+  haloLine.addRoundedRect(new Rect(nowX - 4, barY - 6, 8, barH + 12), 4, 4);
   ctx.addPath(haloLine);
   ctx.fillPath();
 
   const haloDot = new Path();
-  haloDot.addEllipse(new Rect(nowX - 4.5, barY - 7.5, 9, 9));
+  haloDot.addEllipse(new Rect(nowX - 9, barY - 14, 18, 18));
   ctx.addPath(haloDot);
   ctx.fillPath();
 
   ctx.setFillColor(C.marker);
   const line = new Path();
-  line.addRoundedRect(new Rect(nowX - 1.2, barY - 3, 2.4, barH + 6), 1.2, 1.2);
+  line.addRoundedRect(new Rect(nowX - 2.2, barY - 4, 4.4, barH + 8), 2.2, 2.2);
   ctx.addPath(line);
   ctx.fillPath();
 
   const dot = new Path();
-  dot.addEllipse(new Rect(nowX - 3.2, barY - 6.2, 6.4, 6.4));
+  dot.addEllipse(new Rect(nowX - 6, barY - 11, 12, 12));
   ctx.addPath(dot);
   ctx.fillPath();
-
-  // Підписи часу 00:00 → 00:00
-  const labels = [
-    { t: "00:00", r: 0, align: "left" },
-    { t: "06:00", r: 0.25, align: "center" },
-    { t: "12:00", r: 0.5, align: "center" },
-    { t: "18:00", r: 0.75, align: "center" },
-    { t: "00:00", r: 1, align: "right" },
-  ];
-
-  ctx.setFont(Font.mediumMonospacedSystemFont(9.5));
-  ctx.setTextColor(C.muted);
-
-  for (const l of labels) {
-    const lw = 38;
-    let lx = padX + l.r * barW - lw / 2;
-    if (l.align === "left") {
-      lx = padX;
-      ctx.setTextAlignedLeft();
-    } else if (l.align === "right") {
-      lx = W - padX - lw;
-      ctx.setTextAlignedRight();
-    } else {
-      ctx.setTextAlignedCenter();
-    }
-    ctx.drawTextInRect(l.t, new Rect(lx, barY + barH + 8, lw, 14));
-  }
 
   return ctx.getImage();
 }
@@ -230,7 +209,7 @@ const grad = new LinearGradient();
 grad.colors = [C.bgTop, C.bgBot];
 grad.locations = [0, 1];
 w.backgroundGradient = grad;
-w.setPadding(14, 16, 13, 16);
+w.setPadding(14, 16, 14, 16);
 
 // === 1. ВЕРХНІЙ РЯДОК: статус-бейдж + черга ===
 const top = w.addStack();
@@ -258,9 +237,9 @@ const groupTxt = top.addText(`Черга ${data.group || "13.1"}${offline ? " �
 groupTxt.font = Font.mediumSystemFont(11);
 groupTxt.textColor = C.muted;
 
-w.addSpacer(9);
+w.addSpacer(10);
 
-// === 2. ОСНОВНИЙ БЛОК: наступна подія + живий таймер ===
+// === 2. ОСНОВНИЙ РЯДОК: текст зліва, таймер строго справа ===
 const mid = w.addStack();
 mid.layoutHorizontally();
 mid.centerAlignContent();
@@ -271,7 +250,7 @@ nextLbl.textColor = C.text;
 nextLbl.lineLimit = 1;
 nextLbl.minimumScaleFactor = 0.8;
 
-mid.addSpacer(8);
+mid.addSpacer();
 
 if (status.nextChange) {
   const timer = mid.addDate(status.nextChange);
@@ -281,15 +260,27 @@ if (status.nextChange) {
   timer.rightAlignText();
 }
 
-w.addSpacer(7);
+w.addSpacer(6);
 
-// === 3. ШКАЛА 00:00 → 00:00 ===
-const timelineImg = w.addImage(drawTimeline(todaySegs, now));
-timelineImg.resizable = true;
+// === 3. ШКАЛА + ЧІТКІ НАТИВНІ ПІДПИСИ 00:00 → 00:00 ===
+const barImg = w.addImage(drawTimelineBar(todaySegs, now));
+barImg.resizable = true;
 
-w.addSpacer(5);
+w.addSpacer(4);
 
-// === 4. НИЗ: інтервали або години + час оновлення ===
+const labelsRow = w.addStack();
+labelsRow.layoutHorizontally();
+const marks = ["00:00", "06:00", "12:00", "18:00", "00:00"];
+for (let i = 0; i < marks.length; i++) {
+  const t = labelsRow.addText(marks[i]);
+  t.font = Font.mediumMonospacedSystemFont(9.5);
+  t.textColor = C.muted;
+  if (i < marks.length - 1) labelsRow.addSpacer();
+}
+
+w.addSpacer(8);
+
+// === 4. НИЖНІЙ РЯДОК: інтервали зліва, оновлення строго справа ===
 const bottom = w.addStack();
 bottom.layoutHorizontally();
 bottom.centerAlignContent();
@@ -310,7 +301,7 @@ sumTxt.textColor = C.muted;
 sumTxt.lineLimit = 1;
 sumTxt.minimumScaleFactor = 0.75;
 
-bottom.addSpacer(8);
+bottom.addSpacer();
 
 const updTxt = bottom.addText(`Оновл. ${fmtUpdated(data.updated_at)}`);
 updTxt.font = Font.regularMonospacedSystemFont(9.5);
