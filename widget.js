@@ -18,7 +18,7 @@ const C = {
   marker: new Color("#FFFFFF"),
   markerHalo: new Color("#121111"),
 
-  // Шкала для екрана блокування (нативний контраст як у віджета батареї)
+  // Шкала для екрана блокування
   lockOn: new Color("#FFFFFF", 0.95),
   lockOff: new Color("#FFFFFF", 0.22),
   lockMarker: new Color("#FFFFFF", 1),
@@ -73,7 +73,6 @@ function getDayBounds(now) {
   return { start, end };
 }
 
-// Об'єднуємо стикові інтервали (наприклад, через північ 23:00–00:00 і 00:00–02:00)
 function mergeOutages(rawOutages) {
   const sorted = (rawOutages || [])
     .map(o => ({ start: new Date(o.start), end: new Date(o.end) }))
@@ -103,7 +102,6 @@ function getTodayOffSegments(merged, now) {
   return segs;
 }
 
-// Обчислюємо інтервали, коли світло Є (щоб не накладати темне поверх світлого)
 function getTodayOnSegments(offSegs, now) {
   const { start: dayStart, end: dayEnd } = getDayBounds(now);
   const onSegs = [];
@@ -126,7 +124,7 @@ function getStatus(merged, now) {
     const slot = merged[i];
     if (now >= slot.start && now < slot.end) {
       const nextOff = merged[i + 1];
-      let detail = "Далі за графіком без відключень";
+      let detail = "Далі без відключень";
       if (nextOff) {
         const lightMs = nextOff.start.getTime() - slot.end.getTime();
         detail = `Далі зі світлом ${fmtDur(lightMs)} (до ${fmtHM(nextOff.start)})`;
@@ -194,14 +192,12 @@ function drawTimelineBar(onSegments, now, opts = {}) {
   ctx.opaque = false;
   ctx.respectScreenScale = false;
 
-  // 1. Основа шкали = відключення (темна / тьмяна)
   const bgPath = new Path();
   bgPath.addRoundedRect(new Rect(padX, barY, barW, barH), radius, radius);
   ctx.setFillColor(offColor);
   ctx.addPath(bgPath);
   ctx.fillPath();
 
-  // Легка вертикальна штриховка на темних ділянках (лише для головного екрана)
   if (stripeColor) {
     ctx.setFillColor(stripeColor);
     for (let x = padX + 8; x < padX + barW - 6; x += 10) {
@@ -209,7 +205,6 @@ function drawTimelineBar(onSegments, now, opts = {}) {
     }
   }
 
-  // 2. Світлі сегменти = коли світло Є (не перекриваються напівпрозорим!)
   ctx.setFillColor(onColor);
   for (const seg of onSegments) {
     const x1 = padX + ((seg.start - dayStart) / totalMs) * barW;
@@ -221,7 +216,6 @@ function drawTimelineBar(onSegments, now, opts = {}) {
     ctx.fillPath();
   }
 
-  // 3. Індикатор поточного часу
   const nowRatio = Math.min(1, Math.max(0, (now - dayStart) / totalMs));
   const nowX = Math.min(W - padX - 8, Math.max(padX + 8, padX + nowRatio * barW));
 
@@ -255,7 +249,6 @@ function buildLockWidget(onSegs, status, now, offline) {
   const w = new ListWidget();
   w.setPadding(1, 2, 1, 2);
 
-  // 1. Іконка + чіткий статус
   const top = w.addStack();
   top.layoutHorizontally();
   top.centerAlignContent();
@@ -275,7 +268,6 @@ function buildLockWidget(onSegs, status, now, offline) {
 
   w.addSpacer(2);
 
-  // 2. Час наступної події + живий таймер
   const mid = w.addStack();
   mid.layoutHorizontally();
   mid.centerAlignContent();
@@ -298,7 +290,6 @@ function buildLockWidget(onSegs, status, now, offline) {
 
   w.addSpacer(4);
 
-  // 3. Робоча шкала 00–24 (яскраве = світло є, тьмяне = немає)
   const barImg = w.addImage(
     drawTimelineBar(onSegs, now, {
       W: 360,
@@ -317,7 +308,6 @@ function buildLockWidget(onSegs, status, now, offline) {
 
   w.addSpacer(1);
 
-  // 4. Мітки часу
   const labels = w.addStack();
   labels.layoutHorizontally();
   const marks = ["00", "06", "12", "18", "24"];
@@ -342,7 +332,7 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
   w.backgroundGradient = grad;
   w.setPadding(13, 16, 12, 16);
 
-  // 1. ВЕРХ: іконка + статус зліва, черга + офлайн-іконка справа
+  // 1. ВЕРХ: статус + черга
   const top = w.addStack();
   top.layoutHorizontally();
   top.centerAlignContent();
@@ -367,7 +357,7 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
 
   w.addSpacer(6);
 
-  // 2. ГОЛОВНЕ: подія зліва, "через [таймер]" справа
+  // 2. ГОЛОВНЕ: подія зліва, чистий таймер строго справа
   const mid = w.addStack();
   mid.layoutHorizontally();
   mid.centerAlignContent();
@@ -376,38 +366,42 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
   nextLbl.font = Font.boldSystemFont(16.5);
   nextLbl.textColor = C.text;
   nextLbl.lineLimit = 1;
-  nextLbl.minimumScaleFactor = 0.75;
+  nextLbl.minimumScaleFactor = 0.78;
 
   mid.addSpacer();
 
   if (status.nextChange) {
-    const right = mid.addStack();
-    right.layoutHorizontally();
-    right.centerAlignContent();
-
-    const inLbl = right.addText("через ");
-    inLbl.font = Font.systemFont(11.5);
-    inLbl.textColor = C.muted;
-
-    const timer = right.addDate(status.nextChange);
+    const timer = mid.addDate(status.nextChange);
     timer.applyTimerStyle();
-    timer.font = Font.boldMonospacedSystemFont(15.5);
+    timer.font = Font.boldMonospacedSystemFont(16);
     timer.textColor = C.sub;
     timer.rightAlignText();
   }
 
   w.addSpacer(2);
 
-  // 3. КОНТЕКСТ: скільки триватиме наступний етап
-  const detailTxt = w.addText(status.detail);
-  detailTxt.font = Font.systemFont(11.5);
+  // 3. КОНТЕКСТ: тривалість далі зліва, "залишилось" строго під таймером справа
+  const subRow = w.addStack();
+  subRow.layoutHorizontally();
+  subRow.centerAlignContent();
+
+  const detailTxt = subRow.addText(status.detail);
+  detailTxt.font = Font.systemFont(11);
   detailTxt.textColor = C.muted;
   detailTxt.lineLimit = 1;
-  detailTxt.minimumScaleFactor = 0.8;
+  detailTxt.minimumScaleFactor = 0.75;
+
+  if (status.nextChange) {
+    subRow.addSpacer(8);
+    const remTxt = subRow.addText("залишилось");
+    remTxt.font = Font.systemFont(10);
+    remTxt.textColor = C.dim;
+    remTxt.lineLimit = 1;
+  }
 
   w.addSpacer(6);
 
-  // 4. ШКАЛА 00:00 → 00:00 (світлі = є, темні зі штриховкою = немає)
+  // 4. ШКАЛА 00:00 → 00:00
   const barImg = w.addImage(
     drawTimelineBar(onSegs, now, {
       stripeColor: C.offStripe,
