@@ -9,6 +9,7 @@ const C = {
   on: new Color("#EFE8E6"),
   offBg: new Color("#211F1F"),
   offStripe: new Color("#332F2F"),
+  tickLine: new Color("#7D7676"),
 
   // Тексти
   text: new Color("#F5EFED"),
@@ -21,6 +22,8 @@ const C = {
   // Шкала для екрана блокування
   lockOn: new Color("#FFFFFF", 0.95),
   lockOff: new Color("#FFFFFF", 0.22),
+  lockTick: new Color("#FFFFFF", 0.55),
+  lockText: new Color("#FFFFFF", 0.85),
   lockMarker: new Color("#FFFFFF", 1),
   lockHalo: new Color("#000000", 0.9),
 };
@@ -28,19 +31,28 @@ const C = {
 const fm = FileManager.local();
 const cachePath = fm.joinPath(fm.documentsDirectory(), CACHE_NAME);
 
+// Завжди перевіряємо актуальні дані про світло (2 спроби без кешу CDN)
 async function loadData() {
-  try {
-    const req = new Request(URL);
-    req.timeoutInterval = 10;
-    const data = await req.loadJSON();
-    fm.writeString(cachePath, JSON.stringify(data));
-    return { data, offline: false };
-  } catch (e) {
-    if (fm.fileExists(cachePath)) {
-      return { data: JSON.parse(fm.readString(cachePath)), offline: true };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const req = new Request(`${URL}?t=${Date.now()}`);
+      req.timeoutInterval = 8;
+      req.headers = { "Cache-Control": "no-cache" };
+      const data = await req.loadJSON();
+      const status = req.response ? req.response.statusCode : 200;
+      if (status === 200 && data && Array.isArray(data.outages)) {
+        fm.writeString(cachePath, JSON.stringify(data));
+        return { data, offline: false };
+      }
+    } catch (e) {
+      // Переходимо до повторної спроби або кешу
     }
-    throw e;
   }
+
+  if (fm.fileExists(cachePath)) {
+    return { data: JSON.parse(fm.readString(cachePath)), offline: true };
+  }
+  throw new Error("Не вдалося завантажити графік");
 }
 
 function fmtHM(d) {
@@ -119,6 +131,67 @@ function getTodayOnSegments(offSegs, now) {
   return onSegs;
 }
 
+// Збираємо всі реальні точки перемикання світла протягом доби
+function getTransitionMarks(offSegs, now) {
+  const { start: dayStart, end: dayEnd } = getDayBounds(now);
+  const map = new Map();
+
+  for (const seg of offSegs) {
+    if (seg.start > dayStart && seg.start < dayEnd) {
+      map.set(seg.start.getTime(), seg.start);
+    }
+    if (seg.end > dayStart && seg.end < dayEnd) {
+      map.set(seg.end.getTime(), seg.end);
+    }
+  }
+
+  const dates = Array.from(map.values()).sort((a, b) => a - b);
+  if (dates.length === 0) {
+    return [
+      { date: dayStart, label: "00:00" },
+      { date: dayEnd, label: "24:00" },
+    ];
+  }
+  return dates.map(d => ({ date: d, label: fmtHM(d) }));
+}
+
+// Розсуваємо близькі підписи, щоб вони не налізали один на одного
+function layoutLabels(points, W, minGap, margin) {
+  if (points.length === 0) return [];
+  const items = points.map(p => ({
+    ...p,
+    lx: Math.min(W - margin, Math.max(margin, p.x)),
+  }));
+
+  for (let iter = 0; iter < 14; iter++) {
+    for (let i = 1; i < items.length; i++) {
+      const diff = items[i].lx - items[i - 1].lx;
+      if (diff < minGap) {
+        const shift = (minGap - diff) / 2;
+        items[i - 1].lx -= shift;
+        items[i].lx += shift;
+      }
+    }
+    if (items[0].lx < margin) items[0].lx = margin;
+    if (items[items.length - 1].lx > W - margin) items[items.length - 1].lx = W - margin;
+
+    for (let i = 1; i < items.length; i++) {
+      if (items[i].lx - items[i - 1].lx < minGap) {
+        items[i].lx = items[i - 1].lx + minGap;
+      }
+    }
+    if (items[items.length - 1].lx > W - margin) {
+      items[items.length - 1].lx = W - margin;
+      for (let i = items.length - 2; i >= 0; i--) {
+        if (items[i + 1].lx - items[i].lx < minGap) {
+          items[i].lx = items[i + 1].lx - minGap;
+        }
+      }
+    }
+  }
+  return items;
+}
+
 function getStatus(merged, now) {
   for (let i = 0; i < merged.length; i++) {
     const slot = merged[i];
@@ -170,19 +243,24 @@ function addSymbol(stack, name, size, color) {
   return img;
 }
 
-function drawTimelineBar(onSegments, now, opts = {}) {
-  const W = opts.W || 640;
-  const H = opts.H || 50;
-  const padX = opts.padX || 4;
-  const barY = opts.barY || 15;
-  const barH = opts.barH || 24;
-  const radius = opts.radius || 7;
-  const onColor = opts.onColor || C.on;
-  const offColor = opts.offColor || C.offBg;
-  const stripeColor = opts.stripeColor || null;
-  const markerColor = opts.markerColor || C.marker;
-  const haloColor = opts.haloColor || C.markerHalo;
+// Шкала з поточним часом над маркером і точними годинами перемикань під шкалою
+function drawTimeline(onSegments, offSegments, now, opts = {}) {
+  const isLock = !!opts.isLock;
+  const W = isLock ? 360 : 640;
+  const H = isLock ? 58 : 94;
+  const padX = 2;
+  const barY = isLock ? 10 : 32;
+  const barH = isLock ? 15 : 22;
+  const radius = isLock ? 4 : 6;
   const barW = W - padX * 2;
+
+  const onColor = isLock ? C.lockOn : C.on;
+  const offColor = isLock ? C.lockOff : C.offBg;
+  const stripeColor = isLock ? null : C.offStripe;
+  const markerColor = isLock ? C.lockMarker : C.marker;
+  const haloColor = isLock ? C.lockHalo : C.markerHalo;
+  const tickColor = isLock ? C.lockTick : C.tickLine;
+  const labelColor = isLock ? C.lockText : C.sub;
 
   const { start: dayStart, end: dayEnd } = getDayBounds(now);
   const totalMs = dayEnd.getTime() - dayStart.getTime();
@@ -192,6 +270,7 @@ function drawTimelineBar(onSegments, now, opts = {}) {
   ctx.opaque = false;
   ctx.respectScreenScale = false;
 
+  // 1. Основа шкали (відключення)
   const bgPath = new Path();
   bgPath.addRoundedRect(new Rect(padX, barY, barW, barH), radius, radius);
   ctx.setFillColor(offColor);
@@ -205,29 +284,26 @@ function drawTimelineBar(onSegments, now, opts = {}) {
     }
   }
 
+  // 2. Світлі блоки (світло є)
   ctx.setFillColor(onColor);
   for (const seg of onSegments) {
     const x1 = padX + ((seg.start - dayStart) / totalMs) * barW;
     const x2 = padX + ((seg.end - dayStart) / totalMs) * barW;
-    const segW = Math.max(4, x2 - x1);
+    const segW = Math.max(3, x2 - x1);
     const p = new Path();
-    p.addRoundedRect(new Rect(x1, barY, segW, barH), 3, 3);
+    p.addRoundedRect(new Rect(x1, barY, segW, barH), 2.5, 2.5);
     ctx.addPath(p);
     ctx.fillPath();
   }
 
+  // 3. Маркер поточного часу (+ підпис поточного часу над ним на головному екрані)
   const nowRatio = Math.min(1, Math.max(0, (now - dayStart) / totalMs));
-  const nowX = Math.min(W - padX - 8, Math.max(padX + 8, padX + nowRatio * barW));
+  const nowX = Math.min(W - 8, Math.max(8, padX + nowRatio * barW));
 
   ctx.setFillColor(haloColor);
   const haloLine = new Path();
   haloLine.addRoundedRect(new Rect(nowX - 4, barY - 5, 8, barH + 10), 4, 4);
   ctx.addPath(haloLine);
-  ctx.fillPath();
-
-  const haloDot = new Path();
-  haloDot.addEllipse(new Rect(nowX - 8, barY - 12, 16, 16));
-  ctx.addPath(haloDot);
   ctx.fillPath();
 
   ctx.setFillColor(markerColor);
@@ -236,16 +312,77 @@ function drawTimelineBar(onSegments, now, opts = {}) {
   ctx.addPath(line);
   ctx.fillPath();
 
-  const dot = new Path();
-  dot.addEllipse(new Rect(nowX - 5.5, barY - 9.5, 11, 11));
-  ctx.addPath(dot);
-  ctx.fillPath();
+  if (isLock) {
+    const haloDot = new Path();
+    haloDot.addEllipse(new Rect(nowX - 6.5, barY - 9, 13, 13));
+    ctx.setFillColor(haloColor);
+    ctx.addPath(haloDot);
+    ctx.fillPath();
+
+    const dot = new Path();
+    dot.addEllipse(new Rect(nowX - 4.2, barY - 6.8, 8.4, 8.4));
+    ctx.setFillColor(markerColor);
+    ctx.addPath(dot);
+    ctx.fillPath();
+  } else {
+    // Підпис поточного часу (напр., 11:30) над маркером
+    const nowLabel = fmtHM(now);
+    const nw = 66;
+    const nlx = Math.min(W - nw / 2, Math.max(nw / 2, nowX));
+    ctx.setFont(Font.boldMonospacedSystemFont(18));
+    ctx.setTextColor(C.text);
+    ctx.setTextAlignedCenter();
+    ctx.drawTextInRect(nowLabel, new Rect(nlx - nw / 2, 2, nw, 22));
+  }
+
+  // 4. Підписи реальних годин перемикань під шкалою
+  let marks = getTransitionMarks(offSegments, now);
+  // Для вузького екрана блокування лишаємо максимум 5 найближчих до зараз перемикань
+  if (isLock && marks.length > 5) {
+    marks = marks
+      .slice()
+      .sort((a, b) => Math.abs(a.date - now) - Math.abs(b.date - now))
+      .slice(0, 5)
+      .sort((a, b) => a.date - b.date);
+  }
+
+  const rawPoints = marks.map(m => ({
+    x: padX + ((m.date - dayStart) / totalMs) * barW,
+    label: m.label,
+  }));
+
+  const minGap = isLock ? 60 : 68;
+  const margin = isLock ? 28 : 32;
+  const placed = layoutLabels(rawPoints, W, minGap, margin);
+
+  const fontSize = isLock ? 17 : 18.5;
+  const boxW = isLock ? 58 : 66;
+  const tickTop = barY + barH + 3;
+  const tickBot = barY + barH + (isLock ? 9 : 12);
+  const textY = tickBot + 2;
+
+  ctx.setStrokeColor(tickColor);
+  ctx.setLineWidth(isLock ? 1.5 : 1.8);
+  ctx.setFont(Font.mediumMonospacedSystemFont(fontSize));
+  ctx.setTextColor(labelColor);
+  ctx.setTextAlignedCenter();
+
+  for (const item of placed) {
+    // Тонка риска-покажчик від точної точки перемикання на шкалі до підпису
+    const tp = new Path();
+    tp.move(new Point(item.x, tickTop));
+    tp.addLine(new Point(item.lx, tickBot));
+    ctx.addPath(tp);
+    ctx.strokePath();
+
+    ctx.drawTextInRect(item.label, new Rect(item.lx - boxW / 2, textY, boxW, fontSize + 6));
+  }
 
   return ctx.getImage();
 }
 
 // === ЕКРАН БЛОКУВАННЯ (accessoryRectangular) ===
-function buildLockWidget(onSegs, status, now, offline) {
+function buildLockWidget(onSegs, offSegs, status, now, offline) {
   const w = new ListWidget();
   w.setPadding(1, 2, 1, 2);
 
@@ -266,7 +403,7 @@ function buildLockWidget(onSegs, status, now, offline) {
     addSymbol(top, "wifi.slash", 10);
   }
 
-  w.addSpacer(2);
+  w.addSpacer(1);
 
   const mid = w.addStack();
   mid.layoutHorizontally();
@@ -276,7 +413,7 @@ function buildLockWidget(onSegs, status, now, offline) {
   nxt.font = Font.mediumSystemFont(11.5);
   nxt.textOpacity = 0.9;
   nxt.lineLimit = 1;
-  nxt.minimumScaleFactor = 0.8;
+  nxt.minimumScaleFactor = 0.75;
 
   mid.addSpacer();
 
@@ -286,37 +423,13 @@ function buildLockWidget(onSegs, status, now, offline) {
     timer.font = Font.boldMonospacedSystemFont(11.5);
     timer.rightAlignText();
     timer.lineLimit = 1;
+    timer.minimumScaleFactor = 0.8;
   }
 
-  w.addSpacer(4);
+  w.addSpacer(2);
 
-  const barImg = w.addImage(
-    drawTimelineBar(onSegs, now, {
-      W: 360,
-      H: 28,
-      padX: 2,
-      barY: 9,
-      barH: 13,
-      radius: 4,
-      onColor: C.lockOn,
-      offColor: C.lockOff,
-      markerColor: C.lockMarker,
-      haloColor: C.lockHalo,
-    })
-  );
+  const barImg = w.addImage(drawTimeline(onSegs, offSegs, now, { isLock: true }));
   barImg.resizable = true;
-
-  w.addSpacer(1);
-
-  const labels = w.addStack();
-  labels.layoutHorizontally();
-  const marks = ["00", "06", "12", "18", "24"];
-  for (let i = 0; i < marks.length; i++) {
-    const t = labels.addText(marks[i]);
-    t.font = Font.mediumMonospacedSystemFont(8);
-    t.textOpacity = 0.7;
-    if (i < marks.length - 1) labels.addSpacer();
-  }
 
   return w;
 }
@@ -330,9 +443,9 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
   grad.colors = [C.bgTop, C.bgBot];
   grad.locations = [0, 1];
   w.backgroundGradient = grad;
-  w.setPadding(13, 16, 12, 16);
+  w.setPadding(12, 16, 11, 16);
 
-  // 1. ВЕРХ: статус + черга
+  // 1. ВЕРХ: статус + черга (+ іконка офлайну лише при реальному збої завантаження)
   const top = w.addStack();
   top.layoutHorizontally();
   top.centerAlignContent();
@@ -355,7 +468,7 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
     addSymbol(top, "wifi.slash", 10, C.muted);
   }
 
-  w.addSpacer(6);
+  w.addSpacer(5);
 
   // 2. ГОЛОВНЕ: подія зліва, чистий таймер строго справа
   const mid = w.addStack();
@@ -391,39 +504,25 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
   detailTxt.lineLimit = 1;
   detailTxt.minimumScaleFactor = 0.75;
 
+  subRow.addSpacer();
+
   if (status.nextChange) {
-    subRow.addSpacer(8);
     const remTxt = subRow.addText("залишилось");
     remTxt.font = Font.systemFont(10);
     remTxt.textColor = C.dim;
     remTxt.lineLimit = 1;
+    remTxt.rightAlignText();
   }
 
-  w.addSpacer(6);
+  w.addSpacer(4);
 
-  // 4. ШКАЛА 00:00 → 00:00
-  const barImg = w.addImage(
-    drawTimelineBar(onSegs, now, {
-      stripeColor: C.offStripe,
-    })
-  );
+  // 4. ШКАЛА з поточним часом зверху і точними межами відключень знизу
+  const barImg = w.addImage(drawTimeline(onSegs, offSegs, now, { isLock: false }));
   barImg.resizable = true;
 
-  w.addSpacer(3);
+  w.addSpacer(4);
 
-  const labelsRow = w.addStack();
-  labelsRow.layoutHorizontally();
-  const marks = ["00:00", "06:00", "12:00", "18:00", "00:00"];
-  for (let i = 0; i < marks.length; i++) {
-    const t = labelsRow.addText(marks[i]);
-    t.font = Font.mediumMonospacedSystemFont(9);
-    t.textColor = C.muted;
-    if (i < marks.length - 1) labelsRow.addSpacer();
-  }
-
-  w.addSpacer(7);
-
-  // 5. НИЗ: інтервали без світла + час оновлення
+  // 5. НИЗ: підсумок годин без світла + час оновлення
   const bottom = w.addStack();
   bottom.layoutHorizontally();
   bottom.centerAlignContent();
@@ -431,9 +530,6 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
   let summary;
   if (offSegs.length === 0) {
     summary = "Зі світлом: 24 год";
-  } else if (offSegs.length <= 2) {
-    const slotsStr = offSegs.map(s => `${fmtHM(s.start)}–${fmtHM(s.end)}`).join(", ");
-    summary = `Без світла (${fmtDur(offMs)}): ${slotsStr}`;
   } else {
     summary = `Без світла: ${fmtDur(offMs)} (${offSegs.length} відкл.)`;
   }
@@ -442,7 +538,7 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
   sumTxt.font = Font.systemFont(10);
   sumTxt.textColor = C.muted;
   sumTxt.lineLimit = 1;
-  sumTxt.minimumScaleFactor = 0.72;
+  sumTxt.minimumScaleFactor = 0.75;
 
   bottom.addSpacer();
 
@@ -463,7 +559,7 @@ const status = getStatus(merged, now);
 
 const isLock = config.widgetFamily === "accessoryRectangular";
 const widget = isLock
-  ? buildLockWidget(onSegs, status, now, offline)
+  ? buildLockWidget(onSegs, offSegs, status, now, offline)
   : buildMediumWidget(data, offSegs, onSegs, status, now, offline);
 
 if (config.runsInWidget) {
