@@ -1,5 +1,7 @@
 import json
 import os
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone, timedelta
 
@@ -7,17 +9,31 @@ SOURCE_URL = "https://raw.githubusercontent.com/mrkaktuz/outages-data/data/dtek-
 GROUP_KEY = "13.1"
 OUT_PATH = "data/schedule.json"
 KYIV_TZ = timezone(timedelta(hours=2))
+MAX_RETRIES = 3
+
+
+def fetch_json(url: str) -> dict | None:
+    req = urllib.request.Request(url, headers={"User-Agent": "svitlo-widget/1.0"})
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:
+            print(f"Attempt {attempt}/{MAX_RETRIES} failed: {e}")
+            if attempt < MAX_RETRIES:
+                time.sleep(5 * attempt)
+    return None
 
 
 def main():
-    req = urllib.request.Request(SOURCE_URL, headers={"User-Agent": "svitlo-widget/1.0"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    data = fetch_json(SOURCE_URL)
+    if data is None:
+        print("Source temporarily unavailable; keeping previous schedule.json")
+        return
 
     schedule = data.get("schedules", {}).get(GROUP_KEY, {})
     intervals = schedule.get("intervals", [])
 
-    # Залишаємо підтверджені відключення ("off")
     outages = [
         {"start": item["start"], "end": item["end"]}
         for item in intervals
@@ -33,7 +49,6 @@ def main():
 
     result = {
         "group": GROUP_KEY,
-        "address": "вул. Юрія Глушка, 10",
         "updated_at": updated_at,
         "outages": outages,
     }
