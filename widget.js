@@ -12,7 +12,7 @@ const C = {
   on: new Color("#EFE8E6"),
   offBg: new Color("#211F1F"),
   offStripe: new Color("#332F2F"),
-  tickLine: new Color("#7D7676"),
+  tickLine: new Color("#6E6868"),
 
   // Тексти
   text: new Color("#F5EFED"),
@@ -25,7 +25,7 @@ const C = {
   // Шкала для екрана блокування
   lockOn: new Color("#FFFFFF", 0.95),
   lockOff: new Color("#FFFFFF", 0.22),
-  lockTick: new Color("#FFFFFF", 0.55),
+  lockTick: new Color("#FFFFFF", 0.5),
   lockText: new Color("#FFFFFF", 0.85),
   lockMarker: new Color("#FFFFFF", 1),
   lockHalo: new Color("#000000", 0.9),
@@ -36,22 +36,28 @@ const cachePath = fm.joinPath(fm.documentsDirectory(), CACHE_NAME);
 
 async function fetchSchedule(url, useApi) {
   const req = new Request(`${url}${useApi ? "" : `?t=${Date.now()}`}`);
-  req.timeoutInterval = 6;
+  req.timeoutInterval = useApi ? 5 : 10;
   req.headers = {
-    "User-Agent": "svitlo-widget/2.0",
+    "User-Agent": "svitlo-widget/2.1",
     "Cache-Control": "no-cache",
   };
-  if (useApi) req.headers["Accept"] = "application/vnd.github.raw";
+  if (useApi) req.headers["Accept"] = "application/vnd.github.v3.raw";
 
-  const data = await req.loadJSON();
+  const body = await req.loadString();
   const status = req.response ? req.response.statusCode : 0;
-  if (status === 200 && data && Array.isArray(data.outages)) {
+  if (status !== 200 || !body) throw new Error(`HTTP ${status}`);
+
+  let data = JSON.parse(body);
+  if (useApi && data && data.content && data.encoding === "base64") {
+    const decoded = Data.fromBase64String(data.content.replace(/\s+/g, "")).toRawString();
+    data = JSON.parse(decoded);
+  }
+  if (data && Array.isArray(data.outages)) {
     return data;
   }
-  throw new Error(`HTTP ${status}`);
+  throw new Error("Invalid schedule JSON");
 }
 
-// Завжди тягнемо найсвіжіший schedule.json: спочатку миттєво через API, далі резерв через raw
 async function loadData() {
   const sources = [
     [DATA_API_URL, true],
@@ -64,7 +70,7 @@ async function loadData() {
       fm.writeString(cachePath, JSON.stringify(data));
       return { data, offline: false };
     } catch (e) {
-      // Пробуємо резервне джерело
+      // Переходимо до резервного джерела
     }
   }
 
@@ -260,14 +266,15 @@ function addSymbol(stack, name, size, color) {
   return img;
 }
 
+// Чітка Retina-шкала без відстаючого статичного часу над маркером
 function drawTimeline(onSegments, offSegments, now, opts = {}) {
   const isLock = !!opts.isLock;
-  const W = isLock ? 360 : 640;
-  const H = isLock ? 58 : 94;
-  const padX = 2;
-  const barY = isLock ? 10 : 32;
-  const barH = isLock ? 15 : 22;
-  const radius = isLock ? 4 : 6;
+  const W = isLock ? 160 : 300;
+  const H = isLock ? 28 : 40;
+  const padX = 1;
+  const barY = isLock ? 5 : 7;
+  const barH = isLock ? 8 : 13;
+  const radius = isLock ? 2.5 : 4;
   const barW = W - padX * 2;
 
   const onColor = isLock ? C.lockOn : C.on;
@@ -284,7 +291,7 @@ function drawTimeline(onSegments, offSegments, now, opts = {}) {
   const ctx = new DrawContext();
   ctx.size = new Size(W, H);
   ctx.opaque = false;
-  ctx.respectScreenScale = false;
+  ctx.respectScreenScale = true;
 
   // 1. Основа шкали (відключення)
   const bgPath = new Path();
@@ -295,8 +302,8 @@ function drawTimeline(onSegments, offSegments, now, opts = {}) {
 
   if (stripeColor) {
     ctx.setFillColor(stripeColor);
-    for (let x = padX + 8; x < padX + barW - 6; x += 10) {
-      ctx.fillRect(new Rect(x, barY + 4, 2, barH - 8));
+    for (let x = padX + 4; x < padX + barW - 3; x += 5) {
+      ctx.fillRect(new Rect(x, barY + 2, 1, barH - 4));
     }
   }
 
@@ -305,58 +312,48 @@ function drawTimeline(onSegments, offSegments, now, opts = {}) {
   for (const seg of onSegments) {
     const x1 = padX + ((seg.start - dayStart) / totalMs) * barW;
     const x2 = padX + ((seg.end - dayStart) / totalMs) * barW;
-    const segW = Math.max(3, x2 - x1);
+    const segW = Math.max(2, x2 - x1);
+    const segR = Math.min(2.5, segW / 2);
     const p = new Path();
-    p.addRoundedRect(new Rect(x1, barY, segW, barH), 2.5, 2.5);
+    p.addRoundedRect(new Rect(x1, barY, segW, barH), segR, segR);
     ctx.addPath(p);
     ctx.fillPath();
   }
 
-  // 3. Маркер поточного часу (+ час над ним на головному екрані)
+  // 3. Чіткий маркер поточного положення (без статичного тексту часу)
   const nowRatio = Math.min(1, Math.max(0, (now - dayStart) / totalMs));
-  const nowX = Math.min(W - 8, Math.max(8, padX + nowRatio * barW));
+  const nowX = Math.min(W - 4, Math.max(4, padX + nowRatio * barW));
 
   ctx.setFillColor(haloColor);
   const haloLine = new Path();
-  haloLine.addRoundedRect(new Rect(nowX - 4, barY - 5, 8, barH + 10), 4, 4);
+  haloLine.addRoundedRect(new Rect(nowX - 2, barY - 2.5, 4, barH + 5), 2, 2);
   ctx.addPath(haloLine);
+  ctx.fillPath();
+
+  const dotSize = isLock ? 4 : 5;
+  const haloDot = new Path();
+  haloDot.addEllipse(new Rect(nowX - (dotSize + 2) / 2, barY - (dotSize + 2) / 2 - 1.5, dotSize + 2, dotSize + 2));
+  ctx.addPath(haloDot);
   ctx.fillPath();
 
   ctx.setFillColor(markerColor);
   const line = new Path();
-  line.addRoundedRect(new Rect(nowX - 2.2, barY - 3, 4.4, barH + 6), 2.2, 2.2);
+  line.addRoundedRect(new Rect(nowX - 1, barY - 1.5, 2, barH + 3), 1, 1);
   ctx.addPath(line);
   ctx.fillPath();
 
-  if (isLock) {
-    const haloDot = new Path();
-    haloDot.addEllipse(new Rect(nowX - 6.5, barY - 9, 13, 13));
-    ctx.setFillColor(haloColor);
-    ctx.addPath(haloDot);
-    ctx.fillPath();
-
-    const dot = new Path();
-    dot.addEllipse(new Rect(nowX - 4.2, barY - 6.8, 8.4, 8.4));
-    ctx.setFillColor(markerColor);
-    ctx.addPath(dot);
-    ctx.fillPath();
-  } else {
-    const nowLabel = fmtHM(now);
-    const nw = 66;
-    const nlx = Math.min(W - nw / 2, Math.max(nw / 2, nowX));
-    ctx.setFont(Font.boldMonospacedSystemFont(18));
-    ctx.setTextColor(C.text);
-    ctx.setTextAlignedCenter();
-    ctx.drawTextInRect(nowLabel, new Rect(nlx - nw / 2, 2, nw, 22));
-  }
+  const dot = new Path();
+  dot.addEllipse(new Rect(nowX - dotSize / 2, barY - dotSize / 2 - 1.5, dotSize, dotSize));
+  ctx.addPath(dot);
+  ctx.fillPath();
 
   // 4. Реальні години перемикань під шкалою
   let marks = getTransitionMarks(offSegments, now);
-  if (isLock && marks.length > 5) {
+  if (isLock && marks.length > 4) {
     marks = marks
       .slice()
       .sort((a, b) => Math.abs(a.date - now) - Math.abs(b.date - now))
-      .slice(0, 5)
+      .slice(0, 4)
       .sort((a, b) => a.date - b.date);
   }
 
@@ -365,18 +362,18 @@ function drawTimeline(onSegments, offSegments, now, opts = {}) {
     label: m.label,
   }));
 
-  const minGap = isLock ? 60 : 68;
-  const margin = isLock ? 28 : 32;
+  const minGap = isLock ? 29 : 34;
+  const margin = isLock ? 14 : 16;
   const placed = layoutLabels(rawPoints, W, minGap, margin);
 
-  const fontSize = isLock ? 17 : 18.5;
-  const boxW = isLock ? 58 : 66;
-  const tickTop = barY + barH + 3;
-  const tickBot = barY + barH + (isLock ? 9 : 12);
-  const textY = tickBot + 2;
+  const fontSize = isLock ? 7.5 : 9.5;
+  const boxW = isLock ? 28 : 34;
+  const tickTop = barY + barH + 1.5;
+  const tickBot = barY + barH + (isLock ? 4 : 5.5);
+  const textY = tickBot + 1;
 
   ctx.setStrokeColor(tickColor);
-  ctx.setLineWidth(isLock ? 1.5 : 1.8);
+  ctx.setLineWidth(isLock ? 0.8 : 1);
   ctx.setFont(Font.mediumMonospacedSystemFont(fontSize));
   ctx.setTextColor(labelColor);
   ctx.setTextAlignedCenter();
@@ -388,7 +385,7 @@ function drawTimeline(onSegments, offSegments, now, opts = {}) {
     ctx.addPath(tp);
     ctx.strokePath();
 
-    ctx.drawTextInRect(item.label, new Rect(item.lx - boxW / 2, textY, boxW, fontSize + 6));
+    ctx.drawTextInRect(item.label, new Rect(item.lx - boxW / 2, textY, boxW, fontSize + 4));
   }
 
   return ctx.getImage();
@@ -469,7 +466,7 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
   grad.colors = [C.bgTop, C.bgBot];
   grad.locations = [0, 1];
   w.backgroundGradient = grad;
-  w.setPadding(12, 16, 11, 16);
+  w.setPadding(13, 16, 12, 16);
   setSmartRefresh(w, status, now);
 
   // 1. ВЕРХ: статус + черга
@@ -495,7 +492,7 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
     addSymbol(top, "wifi.slash", 10, C.muted);
   }
 
-  w.addSpacer(5);
+  w.addSpacer(6);
 
   // 2. ГОЛОВНЕ: подія зліва, живий таймер строго справа
   const mid = w.addStack();
@@ -541,13 +538,13 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
     remTxt.rightAlignText();
   }
 
-  w.addSpacer(4);
+  w.addSpacer(8);
 
-  // 4. ШКАЛА з поточним часом зверху і точними межами відключень знизу
+  // 4. ЧІТКА RETINA-ШКАЛА з реальними межами перемикань
   const barImg = w.addImage(drawTimeline(onSegs, offSegs, now, { isLock: false }));
   barImg.resizable = true;
 
-  w.addSpacer(4);
+  w.addSpacer(6);
 
   // 5. НИЗ: підсумок годин без світла + час оновлення
   const bottom = w.addStack();
