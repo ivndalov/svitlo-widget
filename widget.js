@@ -1,4 +1,7 @@
-const URL = "https://raw.githubusercontent.com/ivndalov/svitlo-widget/main/data/schedule.json";
+const REPO = "ivndalov/svitlo-widget";
+const DATA_PATH = "data/schedule.json";
+const DATA_API_URL = `https://api.github.com/repos/${REPO}/contents/${DATA_PATH}`;
+const DATA_RAW_URL = `https://raw.githubusercontent.com/${REPO}/main/${DATA_PATH}`;
 const CACHE_NAME = "svitlo_13_1_cache.json";
 
 const C = {
@@ -31,21 +34,37 @@ const C = {
 const fm = FileManager.local();
 const cachePath = fm.joinPath(fm.documentsDirectory(), CACHE_NAME);
 
-// Завжди перевіряємо актуальні дані про світло (2 спроби без кешу CDN)
+async function fetchSchedule(url, useApi) {
+  const req = new Request(`${url}${useApi ? "" : `?t=${Date.now()}`}`);
+  req.timeoutInterval = 6;
+  req.headers = {
+    "User-Agent": "svitlo-widget/2.0",
+    "Cache-Control": "no-cache",
+  };
+  if (useApi) req.headers["Accept"] = "application/vnd.github.raw";
+
+  const data = await req.loadJSON();
+  const status = req.response ? req.response.statusCode : 0;
+  if (status === 200 && data && Array.isArray(data.outages)) {
+    return data;
+  }
+  throw new Error(`HTTP ${status}`);
+}
+
+// Завжди тягнемо найсвіжіший schedule.json: спочатку миттєво через API, далі резерв через raw
 async function loadData() {
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const sources = [
+    [DATA_API_URL, true],
+    [DATA_RAW_URL, false],
+  ];
+
+  for (const [url, isApi] of sources) {
     try {
-      const req = new Request(`${URL}?t=${Date.now()}`);
-      req.timeoutInterval = 8;
-      req.headers = { "Cache-Control": "no-cache" };
-      const data = await req.loadJSON();
-      const status = req.response ? req.response.statusCode : 200;
-      if (status === 200 && data && Array.isArray(data.outages)) {
-        fm.writeString(cachePath, JSON.stringify(data));
-        return { data, offline: false };
-      }
+      const data = await fetchSchedule(url, isApi);
+      fm.writeString(cachePath, JSON.stringify(data));
+      return { data, offline: false };
     } catch (e) {
-      // Переходимо до повторної спроби або кешу
+      // Пробуємо резервне джерело
     }
   }
 
@@ -131,7 +150,6 @@ function getTodayOnSegments(offSegs, now) {
   return onSegs;
 }
 
-// Збираємо всі реальні точки перемикання світла протягом доби
 function getTransitionMarks(offSegs, now) {
   const { start: dayStart, end: dayEnd } = getDayBounds(now);
   const map = new Map();
@@ -155,7 +173,6 @@ function getTransitionMarks(offSegs, now) {
   return dates.map(d => ({ date: d, label: fmtHM(d) }));
 }
 
-// Розсуваємо близькі підписи, щоб вони не налізали один на одного
 function layoutLabels(points, W, minGap, margin) {
   if (points.length === 0) return [];
   const items = points.map(p => ({
@@ -243,7 +260,6 @@ function addSymbol(stack, name, size, color) {
   return img;
 }
 
-// Шкала з поточним часом над маркером і точними годинами перемикань під шкалою
 function drawTimeline(onSegments, offSegments, now, opts = {}) {
   const isLock = !!opts.isLock;
   const W = isLock ? 360 : 640;
@@ -296,7 +312,7 @@ function drawTimeline(onSegments, offSegments, now, opts = {}) {
     ctx.fillPath();
   }
 
-  // 3. Маркер поточного часу (+ підпис поточного часу над ним на головному екрані)
+  // 3. Маркер поточного часу (+ час над ним на головному екрані)
   const nowRatio = Math.min(1, Math.max(0, (now - dayStart) / totalMs));
   const nowX = Math.min(W - 8, Math.max(8, padX + nowRatio * barW));
 
@@ -325,7 +341,6 @@ function drawTimeline(onSegments, offSegments, now, opts = {}) {
     ctx.addPath(dot);
     ctx.fillPath();
   } else {
-    // Підпис поточного часу (напр., 11:30) над маркером
     const nowLabel = fmtHM(now);
     const nw = 66;
     const nlx = Math.min(W - nw / 2, Math.max(nw / 2, nowX));
@@ -335,9 +350,8 @@ function drawTimeline(onSegments, offSegments, now, opts = {}) {
     ctx.drawTextInRect(nowLabel, new Rect(nlx - nw / 2, 2, nw, 22));
   }
 
-  // 4. Підписи реальних годин перемикань під шкалою
+  // 4. Реальні години перемикань під шкалою
   let marks = getTransitionMarks(offSegments, now);
-  // Для вузького екрана блокування лишаємо максимум 5 найближчих до зараз перемикань
   if (isLock && marks.length > 5) {
     marks = marks
       .slice()
@@ -368,7 +382,6 @@ function drawTimeline(onSegments, offSegments, now, opts = {}) {
   ctx.setTextAlignedCenter();
 
   for (const item of placed) {
-    // Тонка риска-покажчик від точної точки перемикання на шкалі до підпису
     const tp = new Path();
     tp.move(new Point(item.x, tickTop));
     tp.addLine(new Point(item.lx, tickBot));
@@ -381,10 +394,23 @@ function drawTimeline(onSegments, offSegments, now, opts = {}) {
   return ctx.getImage();
 }
 
+function setSmartRefresh(widget, status, now) {
+  const fiveMinLater = now.getTime() + 5 * 60 * 1000;
+  let target = fiveMinLater;
+  if (status.nextChange) {
+    const rightAfterSwitch = status.nextChange.getTime() + 2000;
+    if (rightAfterSwitch > now.getTime() && rightAfterSwitch < fiveMinLater) {
+      target = rightAfterSwitch;
+    }
+  }
+  widget.refreshAfterDate = new Date(target);
+}
+
 // === ЕКРАН БЛОКУВАННЯ (accessoryRectangular) ===
 function buildLockWidget(onSegs, offSegs, status, now, offline) {
   const w = new ListWidget();
   w.setPadding(1, 2, 1, 2);
+  setSmartRefresh(w, status, now);
 
   const top = w.addStack();
   top.layoutHorizontally();
@@ -444,8 +470,9 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
   grad.locations = [0, 1];
   w.backgroundGradient = grad;
   w.setPadding(12, 16, 11, 16);
+  setSmartRefresh(w, status, now);
 
-  // 1. ВЕРХ: статус + черга (+ іконка офлайну лише при реальному збої завантаження)
+  // 1. ВЕРХ: статус + черга
   const top = w.addStack();
   top.layoutHorizontally();
   top.centerAlignContent();
@@ -470,7 +497,7 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
 
   w.addSpacer(5);
 
-  // 2. ГОЛОВНЕ: подія зліва, чистий таймер строго справа
+  // 2. ГОЛОВНЕ: подія зліва, живий таймер строго справа
   const mid = w.addStack();
   mid.layoutHorizontally();
   mid.centerAlignContent();
@@ -493,7 +520,7 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
 
   w.addSpacer(2);
 
-  // 3. КОНТЕКСТ: тривалість далі зліва, "залишилось" строго під таймером справа
+  // 3. КОНТЕКСТ: тривалість зліва, "залишилось" строго під таймером справа
   const subRow = w.addStack();
   subRow.layoutHorizontally();
   subRow.centerAlignContent();
@@ -527,12 +554,10 @@ function buildMediumWidget(data, offSegs, onSegs, status, now, offline) {
   bottom.layoutHorizontally();
   bottom.centerAlignContent();
 
-  let summary;
-  if (offSegs.length === 0) {
-    summary = "Зі світлом: 24 год";
-  } else {
-    summary = `Без світла: ${fmtDur(offMs)} (${offSegs.length} відкл.)`;
-  }
+  const summary =
+    offSegs.length === 0
+      ? "Зі світлом: 24 год"
+      : `Без світла: ${fmtDur(offMs)} (${offSegs.length} відкл.)`;
 
   const sumTxt = bottom.addText(summary);
   sumTxt.font = Font.systemFont(10);
